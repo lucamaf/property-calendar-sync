@@ -1,0 +1,24 @@
+{
+  "sync_interval_minutes": 60,
+  "dry_run": false,
+  "log_level": "INFO",
+  "token_path": "token.json",
+  "google_calendar_id": "primary",
+  "event_mapping": {
+    "source_title_prefix": "[Unikvacation] ",
+    "include_description": true,
+    "include_location": true,
+    "default_color_id": "2"
+  },
+  "scraper": {
+    "headless": true,
+    "page_load_timeout": 30,
+    "implicit_wait": 10,
+    "max_retries": 3
+  },
+  "scheduler": {
+    "timezone": "UTC",
+    "misfire_grace_time": 300,
+    "coalesce": true
+  }
+}
