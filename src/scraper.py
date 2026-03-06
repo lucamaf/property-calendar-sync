@@ -17,6 +17,8 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 from webdriver_manager.chrome import ChromeDriverManager
+import os
+from pathlib import Path
 
 from config import AppConfig
 from logger import get_logger
@@ -98,7 +100,35 @@ class UnikVacationScraper:
         options.add_argument("--disable-gpu")
         options.add_argument("--window-size=1920,1080")
 
-        service = Service(ChromeDriverManager().install())
+        # webdriver-manager may sometimes return a non-executable file
+        # (e.g. a NOTICE file) when selecting the install path. Resolve
+        # the actual chromedriver binary in the same directory and ensure
+        # it is executable.
+        install_path = ChromeDriverManager().install()
+        driver_path = install_path
+        try:
+            if not os.access(driver_path, os.X_OK) or Path(driver_path).name.lower() != "chromedriver":
+                parent = Path(driver_path).parent
+                # prefer a file named exactly 'chromedriver'
+                candidate = parent / "chromedriver"
+                if candidate.exists():
+                    driver_path = str(candidate)
+                else:
+                    # fallback: pick any executable file in the folder
+                    for p in parent.iterdir():
+                        if p.is_file() and os.access(p, os.X_OK):
+                            driver_path = str(p)
+                            break
+                # ensure executable bit
+                try:
+                    os.chmod(driver_path, 0o755)
+                except Exception:
+                    pass
+        except Exception:
+            # keep original install_path if resolution fails
+            driver_path = install_path
+
+        service = Service(driver_path)
         self._driver = webdriver.Chrome(service=service, options=options)
         self._driver.set_page_load_timeout(self.config.scraper.page_load_timeout)
         self._driver.implicitly_wait(self.config.scraper.implicit_wait)
@@ -168,21 +198,21 @@ class UnikVacationScraper:
         logger.info("Navigating to properties page: %s", UNIK_PROPERTIES_URL)
         self._driver.get(UNIK_PROPERTIES_URL)
 
-        wait = WebDriverWait(self._driver, self.config.scraper.page_load_timeout)
-
-        # Wait for content to load
-        try:
-            wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "body")))
-            time.sleep(2)  # Allow JS-rendered content to settle
-        except TimeoutException:
-            logger.warning("Timeout waiting for properties page to load")
+        # Wait for JS-rendered property elements to appear (poll until timeout)
+        deadline = time.time() + self.config.scraper.page_load_timeout
+        properties = []
+        while time.time() < deadline:
+            properties = self._find_properties()
+            if properties:
+                break
+            time.sleep(0.5)
+        if not properties:
+            logger.warning("No property cards found on the page")
 
         events: List[PropertyEvent] = []
 
-        # Try to find property sections / cards
-        properties = self._find_properties()
         if not properties:
-            logger.warning("No property cards found on the page")
+            # nothing to parse
             return events
 
         for prop_element in properties:
@@ -194,6 +224,7 @@ class UnikVacationScraper:
     def _find_properties(self):
         """Locate property container elements on the page."""
         assert self._driver is not None
+        # include broad class-substring matches to handle obfuscated / css-modules
         selectors = [
             ".property-card",
             ".property-item",
@@ -202,6 +233,11 @@ class UnikVacationScraper:
             ".event-row",
             "tr[data-event]",
             ".calendar-event",
+            "[class*='property']",  # matches propertyList-*, propertyImage-*, etc.
+            "[class*='propertyList']",
+            ".root-0-2-412[role='button']",  # observed clickable item wrapper in example
+            ".contentWrapper-0-2-423",
+            ".content-0-2-413",
         ]
         for selector in selectors:
             elements = self._driver.find_elements(By.CSS_SELECTOR, selector)
